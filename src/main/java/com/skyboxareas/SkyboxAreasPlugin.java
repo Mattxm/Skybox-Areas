@@ -25,8 +25,7 @@ import net.runelite.client.ui.overlay.OverlayManager;
 	internalName = "skybox-areas",
 	description = "Customize sky colors and boundaries for individual areas",
 	tags = {"sky", "skybox", "colors", "regions"},
-	conflicts = {"Skybox"},
-	enabledByDefault = false
+	conflicts = {"Skybox"}
 )
 public class SkyboxAreasPlugin extends Plugin
 {
