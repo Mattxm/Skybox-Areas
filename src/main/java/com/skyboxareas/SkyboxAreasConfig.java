@@ -39,9 +39,16 @@ public interface SkyboxAreasConfig extends Config
 		return Color.BLACK;
 	}
 
+	@ConfigItem(keyName = "distanceBasedBlending", name = "Distance based blending",
+		description = "Blend nearby sky colors over 8 tiles based on camera direction.", position = 4)
+	default boolean distanceBasedBlending()
+	{
+		return false;
+	}
+
 	@Range(min = 0, max = 10)
 	@ConfigItem(keyName = "transitionSeconds", name = "Transition time",
-		description = "Seconds to change sky colors. 0 changes instantly.", position = 4)
+		description = "Seconds to change sky colors when distance blending is off. 0 changes instantly.", position = 5)
 	default int transitionSeconds()
 	{
 		return 2;

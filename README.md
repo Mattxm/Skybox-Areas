@@ -1,6 +1,6 @@
 # Skybox Areas
 
-Give different areas their own sky colors. Colors blend over two seconds by default. Change **Transition time** in the plugin settings to adjust this.
+Give different areas their own sky colors. Colors blend over two seconds by default. Change **Transition time** in the plugin settings to adjust this, or turn on **Distance based blending** to blend nearby colors across eight tiles as you move and turn the camera.
 
 ## Get started
 

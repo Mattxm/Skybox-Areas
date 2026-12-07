@@ -87,7 +87,7 @@ public class SkyboxAreasPlugin extends Plugin
 		if (scene == null || mainLocal == null) return;
 
 		editor.updateCurrent(scene, mainLocal, world.getPlane(), playerLocal.getWorldView());
-		int sky = editor.color(editor.defaultSky());
+		int sky = editor.color(editor.defaultSky(), scene, mainLocal, world.getPlane(), playerLocal.getWorldView());
 		int current = client.getSkyboxColor();
 		if (appliedSky == null || current != appliedSky)
 		{

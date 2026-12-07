@@ -194,6 +194,11 @@ final class SkyColorEditor extends PluginPanel
 	private int lastWorldView;
 	private boolean awaitingScene = true;
 	private boolean snapOnNextColor;
+	private Scene blendScene;
+	private List<Entry> blendClimates;
+	private int blendAnchorX, blendAnchorY, blendPlane, blendWorldView;
+	private final Entry[] blendEntries = new Entry[25];
+	private final boolean[] blendValid = new boolean[25];
 
 	@Inject
 	SkyColorEditor(Client client, ClientThread clientThread, ClientToolbar toolbar, ConfigManager configManager, Gson gson,
@@ -1892,6 +1897,7 @@ final class SkyColorEditor extends PluginPanel
 	void sceneLoading()
 	{
 		awaitingScene = true;
+		blendScene = null;
 		lastResolvedPosition = null;
 	}
 
@@ -1933,13 +1939,83 @@ final class SkyColorEditor extends PluginPanel
 		list.repaint();
 	}
 
-	int color(int fallback)
+	private int distanceColor(Scene scene, LocalPoint local, int plane, int worldView, int fallback)
+	{
+		// Look up to four tiles ahead of the player, away from the camera.
+		double dx = local.getX() - client.getCameraX();
+		double dy = local.getY() - client.getCameraY();
+		double length = Math.hypot(dx, dy);
+		double scale = length == 0 ? 0 : Math.min(length, 4 * 128.0) / length;
+		double x = (local.getX() + dx * scale) / 128.0 - 0.5;
+		double y = (local.getY() + dy * scale) / 128.0 - 0.5;
+		int anchorX = (int) Math.floor(x / 2) * 2;
+		int anchorY = (int) Math.floor(y / 2) * 2;
+		List<Entry> regions = matchOrder;
+		if (scene != blendScene || regions != blendClimates || plane != blendPlane
+			|| worldView != blendWorldView || anchorX != blendAnchorX || anchorY != blendAnchorY)
+		{
+			blendScene = scene;
+			blendClimates = regions;
+			blendAnchorX = anchorX;
+			blendAnchorY = anchorY;
+			blendPlane = plane;
+			blendWorldView = worldView;
+			for (int iy = 0; iy < 5; iy++)
+			{
+				for (int ix = 0; ix < 5; ix++)
+				{
+					int i = iy * 5 + ix;
+					int sx = anchorX + (ix - 2) * 2;
+					int sy = anchorY + (iy - 2) * 2;
+					blendValid[i] = sx >= 0 && sy >= 0 && sx < 104 && sy < 104;
+					if (!blendValid[i]) continue;
+					LocalPoint sample = LocalPoint.fromScene(sx, sy, scene);
+					WorldPoint point = worldView == scene.getWorldViewId()
+						? WorldPoint.fromLocalInstance(scene, sample, plane)
+						: WorldPoint.fromScene(scene, sx, sy, plane);
+					blendEntries[i] = climateAt(regions, point, null);
+				}
+			}
+		}
+		double total = 0, red = 0, green = 0, blue = 0;
+		int skyFallback = !editableProfile() ? 0xADC9F8 : config.skyOverworldOverride() == null
+			? 0 : config.skyOverworldOverride().getRGB() & 0xffffff;
+		for (int iy = 0; iy < 5; iy++)
+		{
+			for (int ix = 0; ix < 5; ix++)
+			{
+				int i = iy * 5 + ix;
+				if (!blendValid[i]) continue;
+				double weight = Math.max(0, 4 - Math.abs(anchorX + (ix - 2) * 2 - x))
+					* Math.max(0, 4 - Math.abs(anchorY + (iy - 2) * 2 - y));
+				int color = blendEntries[i] == null ? skyFallback : blendEntries[i].effectiveColor();
+				total += weight;
+				red += ((color >> 16) & 255) * weight;
+				green += ((color >> 8) & 255) * weight;
+				blue += (color & 255) * weight;
+			}
+		}
+		if (total == 0) return fallback & 0xffffff;
+		return ((int) Math.round(red / total) << 16) | ((int) Math.round(green / total) << 8)
+			| (int) Math.round(blue / total);
+	}
+
+	int color(int fallback, Scene scene, LocalPoint local, int plane, int worldView)
 	{
 		PreviewState state = preview.get();
 		Entry entry = state == null ? current : state.entry;
 		int target = entry == null ? fallback & 0xffffff
 			: state != null && state.color != null ? state.color : entry.effectiveColor();
 		long now = System.nanoTime();
+		if (config.distanceBasedBlending())
+		{
+			target = state == null ? distanceColor(scene, local, plane, worldView, fallback) : target;
+			snapOnNextColor = false;
+			transitionFrom = transitionTarget = displayedColor = target;
+			transitionStart = now;
+			transitionDuration = 0;
+			return target;
+		}
 		long duration = Math.max(0, Math.min(10, config.transitionSeconds())) * 1_000_000_000L;
 		if (snapOnNextColor || duration == 0)
 		{
