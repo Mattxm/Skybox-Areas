@@ -72,6 +72,7 @@ import javax.swing.plaf.basic.BasicScrollBarUI;
 import javax.swing.event.DocumentEvent;
 import javax.swing.event.DocumentListener;
 import net.runelite.api.Client;
+import net.runelite.api.Constants;
 import net.runelite.api.Scene;
 import net.runelite.api.coords.LocalPoint;
 import net.runelite.api.coords.WorldPoint;
@@ -196,9 +197,11 @@ final class SkyColorEditor extends PluginPanel
 	private boolean snapOnNextColor;
 	private Scene blendScene;
 	private List<Entry> blendClimates;
-	private int blendAnchorX, blendAnchorY, blendPlane, blendWorldView;
-	private final Entry[] blendEntries = new Entry[25];
-	private final boolean[] blendValid = new boolean[25];
+	private Map<String, Integer> blendPalette;
+	private boolean blendCustom;
+	private int blendPlane, blendWorldView, blendRadius, blendOverworld, blendCave;
+	private final int[][] blendTiles = new int[Constants.SCENE_SIZE][];
+	private final BlendSample[][] blendedColors = new BlendSample[Constants.SCENE_SIZE + 2][];
 
 	@Inject
 	SkyColorEditor(Client client, ClientThread clientThread, ClientToolbar toolbar, ConfigManager configManager, Gson gson,
@@ -1939,65 +1942,122 @@ final class SkyColorEditor extends PluginPanel
 		list.repaint();
 	}
 
-	private int distanceColor(Scene scene, LocalPoint local, int plane, int worldView, int fallback)
+	private int distanceColor(Scene scene, LocalPoint local, int plane, int worldView, int target)
 	{
-		// Look up to four tiles ahead of the player, away from the camera.
-		double dx = local.getX() - client.getCameraX();
-		double dy = local.getY() - client.getCameraY();
-		double length = Math.hypot(dx, dy);
-		double scale = length == 0 ? 0 : Math.min(length, 4 * 128.0) / length;
-		double x = (local.getX() + dx * scale) / 128.0 - 0.5;
-		double y = (local.getY() + dy * scale) / 128.0 - 0.5;
-		int anchorX = (int) Math.floor(x / 2) * 2;
-		int anchorY = (int) Math.floor(y / 2) * 2;
+		int radius = Math.max(0, Math.min(16, config.colorBlendTiles()));
+		if (radius == 0 || !local.isInScene()) return target;
+
 		List<Entry> regions = matchOrder;
-		if (scene != blendScene || regions != blendClimates || plane != blendPlane
-			|| worldView != blendWorldView || anchorX != blendAnchorX || anchorY != blendAnchorY)
+		Map<String, Integer> palette = folderColors;
+		boolean custom = editableProfile();
+		Color overworld = custom ? config.skyOverworldOverride() : null;
+		Color underground = config.skyCaveOverride();
+		int surfaceColor = !custom ? 0xADC9F8 : overworld == null ? 0 : overworld.getRGB() & 0xffffff;
+		int caveColor = underground == null ? 0 : underground.getRGB() & 0xffffff;
+		if (scene != blendScene || regions != blendClimates || palette != blendPalette || plane != blendPlane
+			|| worldView != blendWorldView || custom != blendCustom || surfaceColor != blendOverworld || caveColor != blendCave)
 		{
 			blendScene = scene;
 			blendClimates = regions;
-			blendAnchorX = anchorX;
-			blendAnchorY = anchorY;
+			blendPalette = palette;
 			blendPlane = plane;
 			blendWorldView = worldView;
-			for (int iy = 0; iy < 5; iy++)
-			{
-				for (int ix = 0; ix < 5; ix++)
-				{
-					int i = iy * 5 + ix;
-					int sx = anchorX + (ix - 2) * 2;
-					int sy = anchorY + (iy - 2) * 2;
-					blendValid[i] = sx >= 0 && sy >= 0 && sx < 104 && sy < 104;
-					if (!blendValid[i]) continue;
-					LocalPoint sample = LocalPoint.fromScene(sx, sy, scene);
-					WorldPoint point = worldView == scene.getWorldViewId()
-						? WorldPoint.fromLocalInstance(scene, sample, plane)
-						: WorldPoint.fromScene(scene, sx, sy, plane);
-					blendEntries[i] = climateAt(regions, point, null);
-				}
-			}
+			blendCustom = custom;
+			blendOverworld = surfaceColor;
+			blendCave = caveColor;
+			java.util.Arrays.fill(blendTiles, null);
+			java.util.Arrays.fill(blendedColors, null);
+			blendRadius = radius;
 		}
-		double total = 0, red = 0, green = 0, blue = 0;
-		int skyFallback = !editableProfile() ? 0xADC9F8 : config.skyOverworldOverride() == null
-			? 0 : config.skyOverworldOverride().getRGB() & 0xffffff;
-		for (int iy = 0; iy < 5; iy++)
+		else if (radius != blendRadius)
 		{
-			for (int ix = 0; ix < 5; ix++)
+			java.util.Arrays.fill(blendedColors, null);
+			blendRadius = radius;
+		}
+
+		double x = local.getX() / 128.0 - 0.5;
+		double y = local.getY() / 128.0 - 0.5;
+		int ix = (int) Math.floor(x);
+		int iy = (int) Math.floor(y);
+		double fx = x - ix;
+		double fy = y - iy;
+		BlendSample a = blendSample(ix, iy, custom);
+		BlendSample b = blendSample(ix + 1, iy, custom);
+		BlendSample c = blendSample(ix, iy + 1, custom);
+		BlendSample d = blendSample(ix + 1, iy + 1, custom);
+		double wa = (1 - fx) * (1 - fy), wb = fx * (1 - fy), wc = (1 - fx) * fy, wd = fx * fy;
+		// Interpolate the sums before normalizing, including at the edges of the scene.
+		double weight = a.weight * wa + b.weight * wb + c.weight * wc + d.weight * wd;
+		if (weight == 0) return target;
+		int red = (int) Math.round((a.red * wa + b.red * wb + c.red * wc + d.red * wd) / weight);
+		int green = (int) Math.round((a.green * wa + b.green * wb + c.green * wc + d.green * wd) / weight);
+		int blue = (int) Math.round((a.blue * wa + b.blue * wb + c.blue * wc + d.blue * wd) / weight);
+		return (red << 16) | (green << 8) | blue;
+	}
+
+	private BlendSample blendSample(int x, int y, boolean custom)
+	{
+		BlendSample[] row = blendedColors[y + 1];
+		if (row == null) row = blendedColors[y + 1] = new BlendSample[Constants.SCENE_SIZE + 2];
+		if (row[x + 1] != null) return row[x + 1];
+		int step = blendRadius > 8 ? 2 : 1;
+		int firstX = Math.max(0, x - blendRadius + 1);
+		int firstY = Math.max(0, y - blendRadius + 1);
+		if (step == 2)
+		{
+			firstX += firstX & 1;
+			firstY += firstY & 1;
+		}
+		int weight = 0, red = 0, green = 0, blue = 0;
+		for (int sy = firstY; sy < Math.min(Constants.SCENE_SIZE, y + blendRadius); sy += step)
+		{
+			int wy = blendRadius - Math.abs(sy - y);
+			for (int sx = firstX; sx < Math.min(Constants.SCENE_SIZE, x + blendRadius); sx += step)
 			{
-				int i = iy * 5 + ix;
-				if (!blendValid[i]) continue;
-				double weight = Math.max(0, 4 - Math.abs(anchorX + (ix - 2) * 2 - x))
-					* Math.max(0, 4 - Math.abs(anchorY + (iy - 2) * 2 - y));
-				int color = blendEntries[i] == null ? skyFallback : blendEntries[i].effectiveColor();
-				total += weight;
-				red += ((color >> 16) & 255) * weight;
-				green += ((color >> 8) & 255) * weight;
-				blue += (color & 255) * weight;
+				int w = wy * (blendRadius - Math.abs(sx - x));
+				int rgb = blendTile(sx, sy, custom);
+				weight += w;
+				red += w * (rgb >> 16 & 255);
+				green += w * (rgb >> 8 & 255);
+				blue += w * (rgb & 255);
 			}
 		}
-		if (total == 0) return fallback & 0xffffff;
-		return ((int) Math.round(red / total) << 16) | ((int) Math.round(green / total) << 8)
-			| (int) Math.round(blue / total);
+		return row[x + 1] = new BlendSample(weight, red, green, blue);
+	}
+
+	private int blendTile(int x, int y, boolean custom)
+	{
+		int[] row = blendTiles[y];
+		if (row == null) row = blendTiles[y] = new int[Constants.SCENE_SIZE];
+		if (row[x] != 0) return row[x] & 0xffffff;
+		WorldPoint point = blendWorldView == blendScene.getWorldViewId()
+			? WorldPoint.fromLocalInstance(blendScene, LocalPoint.fromScene(x, y, blendScene), blendPlane)
+			: WorldPoint.fromScene(blendScene, x, y, blendPlane);
+		Entry entry = climateAt(blendClimates, point, null);
+		int rgb;
+		if (entry == null) rgb = blendOverworld;
+		else if (entry == climateCave) rgb = custom ? blendCave : 0;
+		else
+		{
+			Integer color = blendPalette.getOrDefault(entry.folderKey, entry.color);
+			rgb = color == null ? blendCave : color;
+		}
+		// Mark cached black as distinct from an unvisited tile.
+		row[x] = rgb | 0x1000000;
+		return rgb;
+	}
+
+	private static final class BlendSample
+	{
+		final int weight, red, green, blue;
+
+		BlendSample(int weight, int red, int green, int blue)
+		{
+			this.weight = weight;
+			this.red = red;
+			this.green = green;
+			this.blue = blue;
+		}
 	}
 
 	int color(int fallback, Scene scene, LocalPoint local, int plane, int worldView)
@@ -2009,7 +2069,7 @@ final class SkyColorEditor extends PluginPanel
 		long now = System.nanoTime();
 		if (config.distanceBasedBlending())
 		{
-			target = state == null ? distanceColor(scene, local, plane, worldView, fallback) : target;
+			target = state == null ? distanceColor(scene, local, plane, worldView, target) : target;
 			snapOnNextColor = false;
 			transitionFrom = transitionTarget = displayedColor = target;
 			transitionStart = now;
